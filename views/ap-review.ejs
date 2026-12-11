@@ -394,6 +394,8 @@ function fmtDate(iso) {
   var origin = window.location.origin;
   btn.addEventListener('click', function () { clearPanel(); input.click(); });
 
+  function escHtml(t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
   input.addEventListener('change', function () {
     var files = this.files;
     if (!files || !files.length) return;
@@ -444,11 +446,11 @@ function fmtDate(iso) {
         .then(function (r) { return r.json(); })
         .then(function (data) {
           reset();
-          if (!data.results) { showPanel('<div style="color:var(--clay)">Batch failed: ' + (data.error || 'unknown').replace(/</g,'&lt;') + '</div>'); return; }
+          if (!data.results) { showPanel('<div style="color:var(--clay)">Batch failed: ' + escHtml(data.error || 'unknown') + '</div>'); return; }
           var lines = data.results.map(function (r) {
             var icon = r.ok ? (r.duplicate_of ? '<span style="color:var(--clay)">dup</span>' : '<span style="color:var(--mint)">ok</span>') : '<span style="color:var(--clay)">err</span>';
-            var detail = r.error ? r.error : r.duplicate_of ? 'duplicate' : '#' + r.invoice_id;
-            return '<div style="display:flex;justify-content:space-between;padding:4px 0">' + icon + ' <span style="flex:1;margin:0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + r.filename.replace(/</g,'&lt;') + '</span><span style="color:var(--text-faint)">' + detail + '</span></div>';
+            var detail = r.error ? escHtml(r.error) : r.duplicate_of ? 'duplicate' : '#' + r.invoice_id;
+            return '<div style="display:flex;justify-content:space-between;padding:4px 0">' + icon + ' <span style="flex:1;margin:0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escHtml(r.filename) + '</span><span style="color:var(--text-faint)">' + detail + '</span></div>';
           }).join('');
           var ok = data.results.filter(function(r){return r.ok && !r.duplicate_of;});
           showPanel('<div style="font-weight:500;margin-bottom:10px">' + data.results.length + ' files processed</div>'

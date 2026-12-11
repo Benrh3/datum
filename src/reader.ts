@@ -33,7 +33,7 @@ const PROMPT = `Extract invoice data from this document. Return ONLY valid JSON,
 All monetary amounts MUST be integer cents (multiply dollars by 100). Return ONLY the JSON object.`;
 
 export async function readInvoice(fileBuffer: Buffer, mediaType: string): Promise<ExtractedInvoice> {
-  const client = new Anthropic();
+  const client = new Anthropic({ maxRetries: 1 });
   const data = fileBuffer.toString('base64');
 
   const isPdf = mediaType === 'application/pdf';
@@ -48,7 +48,7 @@ export async function readInvoice(fileBuffer: Buffer, mediaType: string): Promis
   try {
     response = await client.messages.create({
       model: 'claude-sonnet-4-6',
-      max_tokens: 4096,
+      max_tokens: 1500,
       messages: [{
         role: 'user',
         content: [

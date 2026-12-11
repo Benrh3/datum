@@ -1,26 +1,31 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { createHash } from 'node:crypto';
-import { readFileSync, mkdirSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import { db } from '../db.js';
 import { readInvoice, type ExtractedInvoice } from '../reader.js';
+import { LIMITS, BAD_TYPE_MSG, detectMediaType, ipHashOf, reserveAiCall } from '../limits.js';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const uploadsDir = join(here, '../../data/uploads');
-mkdirSync(uploadsDir, { recursive: true });
-
+// Uploads are held in memory and never written to disk. The type is checked from the
+// file's own bytes in processFile(); size and file-count limits are enforced here.
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: uploadsDir,
-    filename: (_req, file, cb) => cb(null, Date.now() + '-' + file.originalname),
-  }),
-  limits: { fileSize: 10 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    cb(null, ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype));
-  },
+  storage: multer.memoryStorage(),
+  limits: { fileSize: LIMITS.maxFileBytes, files: LIMITS.maxBatchFiles },
 });
+
+/** Run a multer middleware and turn its errors into plain JSON responses. */
+function guarded(mw: RequestHandler): RequestHandler {
+  return (req: Request, res: Response, next: NextFunction) => {
+    mw(req, res, (err?: any) => {
+      if (!err) return next();
+      if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'File too large (5 MB maximum).' });
+      if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE')
+        return res.status(400).json({ error: 'At most ' + LIMITS.maxBatchFiles + ' files per upload.' });
+      console.error('[ap/upload] multipart error', err.code || err.message);
+      return res.status(400).json({ error: 'Upload could not be read.' });
+    });
+  };
+}
 
 export const ap = Router();
 
@@ -31,6 +36,8 @@ interface FileResult {
   duplicate_of?: number;
   warnings: string[];
   error?: string;
+  status?: number;         // HTTP status to use when the whole request is this one file
+  limited?: boolean;       // refused by a rate/daily limit
 }
 
 function matchVendor(name: string) {
@@ -107,14 +114,29 @@ async function processFile(
   mimetype: string,
   buildingId: number,
   source: 'upload' | 'email',
+  ipHash: string,
   gmailMessageId?: string,
 ): Promise<FileResult> {
   const warnings: string[] = [];
+
+  // 1. Identify the file by its contents (the client-supplied type is ignored).
+  const kind = detectMediaType(buf);
+  if (!kind) return { filename, ok: false, warnings: [], error: BAD_TYPE_MSG, status: 415 };
+
+  // 2. Exact repeat of an earlier upload: answer from our own records, no API call, no quota used.
   const contentHash = createHash('sha256').update(buf).digest('hex');
+  const seen = db.prepare(
+    "SELECT id, invoice_id FROM invoice_imports WHERE content_hash = ? AND status != 'rejected' LIMIT 1"
+  ).get(contentHash) as any;
+  if (seen) return { filename, ok: true, duplicate_of: seen.invoice_id ?? undefined, warnings: ['Possible duplicate — linked to existing import #' + seen.id] };
+
+  // 3. Per-IP and global limits, checked and recorded before the paid call.
+  const slot = reserveAiCall(ipHash, source);
+  if (!slot.ok) return { filename, ok: false, warnings: [], error: slot.message, status: 429, limited: true };
 
   let extracted: ExtractedInvoice;
   try {
-    extracted = await readInvoice(buf, mimetype);
+    extracted = await readInvoice(buf, kind);
   } catch (err: any) {
     return { filename, ok: false, warnings: [], error: err.message || 'Extraction failed' };
   }
@@ -187,14 +209,13 @@ async function processFile(
 }
 
 // Single-file upload (backward compat)
-ap.post('/upload', upload.single('file'), async (req, res) => {
+ap.post('/upload', guarded(upload.single('file')), async (req, res) => {
   try {
     const file = req.file;
-    if (!file) return res.status(400).json({ error: 'No file uploaded or unsupported type' });
+    if (!file) return res.status(400).json({ error: 'No file uploaded.' });
     const buildingId = Number(req.body.building ?? 1);
-    const buf = readFileSync(file.path);
-    const result = await processFile(buf, file.originalname, file.mimetype, buildingId, 'upload');
-    if (!result.ok) return res.status(500).json({ error: result.error });
+    const result = await processFile(file.buffer, file.originalname, file.mimetype, buildingId, 'upload', ipHashOf(req));
+    if (!result.ok) return res.status(result.status ?? 500).json({ error: result.error });
     res.json({ ok: true, invoice_id: result.invoice_id, duplicate_of: result.duplicate_of, warnings: result.warnings });
   } catch (err: any) {
     console.error('[ap/upload]', err);
@@ -202,18 +223,19 @@ ap.post('/upload', upload.single('file'), async (req, res) => {
   }
 });
 
-// Multi-file upload
-ap.post('/upload-batch', upload.array('files', 20), async (req, res) => {
+// Multi-file upload (at most LIMITS.maxBatchFiles; every file is counted against the limits)
+ap.post('/upload-batch', guarded(upload.array('files', LIMITS.maxBatchFiles)), async (req, res) => {
   try {
     const files = req.files as Express.Multer.File[] | undefined;
-    if (!files || files.length === 0) return res.status(400).json({ error: 'No files uploaded' });
+    if (!files || files.length === 0) return res.status(400).json({ error: 'No files uploaded.' });
     const buildingId = Number(req.body.building ?? 1);
+    const ipHash = ipHashOf(req);
 
     const results: FileResult[] = [];
     for (const file of files) {
-      const buf = readFileSync(file.path);
-      results.push(await processFile(buf, file.originalname, file.mimetype, buildingId, 'upload'));
+      results.push(await processFile(file.buffer, file.originalname, file.mimetype, buildingId, 'upload', ipHash));
     }
+    if (results.every((r) => r.limited)) return res.status(429).json({ error: results[0].error });
     res.json({ ok: true, results });
   } catch (err: any) {
     console.error('[ap/upload-batch]', err);
@@ -221,27 +243,10 @@ ap.post('/upload-batch', upload.array('files', 20), async (req, res) => {
   }
 });
 
-// Email ingestion — called by a Gmail watch webhook or a cron sweep
-ap.post('/ingest-email', async (req, res) => {
-  try {
-    const { gmail_message_id, filename, data, media_type, building } = req.body;
-    if (!data || !media_type) return res.status(400).json({ error: 'Missing data or media_type' });
-
-    if (gmail_message_id) {
-      const existing = db.prepare("SELECT id FROM invoice_imports WHERE gmail_message_id = ? LIMIT 1").get(gmail_message_id);
-      if (existing) return res.json({ ok: true, skipped: true, reason: 'Already ingested' });
-    }
-
-    const buf = Buffer.from(data, 'base64');
-    const buildingId = Number(building ?? 1);
-    const result = await processFile(buf, filename || gmail_message_id || 'email-attachment', media_type, buildingId, 'email', gmail_message_id);
-
-    if (!result.ok) return res.status(500).json({ error: result.error });
-    res.json({ ok: true, invoice_id: result.invoice_id, duplicate_of: result.duplicate_of, warnings: result.warnings });
-  } catch (err: any) {
-    console.error('[ap/ingest-email]', err);
-    res.status(500).json({ error: err.message || 'Email ingestion failed' });
-  }
+// Email ingestion is switched off in the public demo: it accepted unauthenticated base64
+// and called the reader with no limits. Nothing in the app uses it.
+ap.post('/ingest-email', (_req, res) => {
+  res.status(410).json({ error: 'Email ingestion is disabled in the demo.' });
 });
 
 // Reclassify an invoice line to a different GL code
