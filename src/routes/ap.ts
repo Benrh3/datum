@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import { db } from '../db.js';
 import { readInvoice, type ExtractedInvoice } from '../reader.js';
-import { LIMITS, BAD_TYPE_MSG, detectMediaType, ipHashOf, reserveAiCall } from '../limits.js';
+import { LIMITS, BAD_TYPE_MSG, PAUSED_MSG, aiReadingOn, sampleImportUrl, detectMediaType, ipHashOf, reserveAiCall } from '../limits.js';
 
 // Uploads are held in memory and never written to disk. The type is checked from the
 // file's own bytes in processFile(); size and file-count limits are enforced here.
@@ -12,6 +12,12 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: LIMITS.maxFileBytes, files: LIMITS.maxBatchFiles },
 });
+
+/** While AI_READING=off, answer before reading the upload at all: no parsing, no API call. */
+function pausedGuard(_req: Request, res: Response, next: NextFunction) {
+  if (aiReadingOn()) return next();
+  res.status(503).json({ ok: false, paused: true, error: PAUSED_MSG, sample_url: sampleImportUrl() });
+}
 
 /** Run a multer middleware and turn its errors into plain JSON responses. */
 function guarded(mw: RequestHandler): RequestHandler {
@@ -209,7 +215,7 @@ async function processFile(
 }
 
 // Single-file upload (backward compat)
-ap.post('/upload', guarded(upload.single('file')), async (req, res) => {
+ap.post('/upload', pausedGuard, guarded(upload.single('file')), async (req, res) => {
   try {
     const file = req.file;
     if (!file) return res.status(400).json({ error: 'No file uploaded.' });
@@ -224,7 +230,7 @@ ap.post('/upload', guarded(upload.single('file')), async (req, res) => {
 });
 
 // Multi-file upload (at most LIMITS.maxBatchFiles; every file is counted against the limits)
-ap.post('/upload-batch', guarded(upload.array('files', LIMITS.maxBatchFiles)), async (req, res) => {
+ap.post('/upload-batch', pausedGuard, guarded(upload.array('files', LIMITS.maxBatchFiles)), async (req, res) => {
   try {
     const files = req.files as Express.Multer.File[] | undefined;
     if (!files || files.length === 0) return res.status(400).json({ error: 'No files uploaded.' });

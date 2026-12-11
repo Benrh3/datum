@@ -14,7 +14,23 @@ export const LIMITS = {
 
 export const DEMO_LIMIT_MSG = 'Demo limit reached. Invoice reading is paused until tomorrow; the rest of the demo still works.';
 export const IP_LIMIT_MSG = 'Upload limit reached for your connection (5 an hour, 20 a day). Please try again later.';
+export const PAUSED_MSG = "Live invoice reading is paused in this demo. Here's an invoice it read earlier.";
 export const BAD_TYPE_MSG = 'Only PDF, JPEG, PNG or WebP files are accepted.';
+
+/** AI_READING=off switches the reader off: no Anthropic call is made. Read per request, so it is the only step to turn back on. */
+export function aiReadingOn(): boolean {
+  return String(process.env.AI_READING ?? 'on').trim().toLowerCase() !== 'off';
+}
+
+/** A sample import already in the database, for the "paused" message to link to. */
+export function sampleImportUrl(): string {
+  const r = db.prepare(`
+    SELECT i.id, i.building_id FROM invoice_imports ii JOIN invoices i ON i.id = ii.invoice_id
+    WHERE i.status IN ('entered', 'coded')
+    ORDER BY (ii.source = 'upload') DESC, ii.id LIMIT 1
+  `).get() as { id: number; building_id: number } | undefined;
+  return r ? '/ap-review?building=' + r.building_id + '&invoice=' + r.id : '/ap-review';
+}
 
 /** nginx sets X-Real-IP; the app port is not reachable from outside the box. */
 export function ipHashOf(req: Request): string {

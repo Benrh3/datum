@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { db, migrate } from './db.js';
 import { reports } from './routes/reports.js';
 import { ap } from './routes/ap.js';
+import { aiReadingOn, sampleImportUrl } from './limits.js';
 import { receivables } from './routes/receivables.js';
 
 migrate();
@@ -17,7 +18,11 @@ app.set('views', join(here, '../views'));
 app.use(express.json());
 app.use(express.static(join(here, '../public')));
 
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
+  if (req.path === '/ap-review') {
+    (res.locals as any).aiPaused = !aiReadingOn();
+    (res.locals as any).sampleUrl = aiReadingOn() ? null : sampleImportUrl();
+  }
   (res.locals as any).allBuildings = db.prepare('SELECT id, name, address, city, rentable_area_sqft FROM buildings ORDER BY name').all();
   next();
 });

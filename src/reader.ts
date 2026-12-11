@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { aiReadingOn, PAUSED_MSG } from './limits.js';
 
 export interface ExtractedLine {
   description: string;
@@ -33,6 +34,7 @@ const PROMPT = `Extract invoice data from this document. Return ONLY valid JSON,
 All monetary amounts MUST be integer cents (multiply dollars by 100). Return ONLY the JSON object.`;
 
 export async function readInvoice(fileBuffer: Buffer, mediaType: string): Promise<ExtractedInvoice> {
+  if (!aiReadingOn()) throw new Error(PAUSED_MSG); // belt and braces: never reach the API while paused
   const client = new Anthropic({ maxRetries: 1 });
   const data = fileBuffer.toString('base64');
 

@@ -163,6 +163,8 @@ function fmtDate(iso) {
   @media (prefers-reduced-motion:reduce){*{animation:none!important;}}
   :focus-visible{outline:2px solid var(--mint);outline-offset:2px;border-radius:4px;}
 
+  .ai-note{margin:0;padding:11px var(--pad);border-bottom:1px solid var(--hairline);background:var(--surface);color:var(--text-dim);font-size:13px;}
+  .ai-note a{color:var(--mint);text-decoration:none;} .ai-note a:hover{text-decoration:underline;}
 </style>
 </head>
 <body>
@@ -205,6 +207,9 @@ function fmtDate(iso) {
       </button>
     </div>
 
+<% if (typeof aiPaused !== 'undefined' && aiPaused) { %>
+    <div class="ai-note" role="note">Live invoice reading is paused in this demo. <a href="<%= sampleUrl %>">Here&rsquo;s an invoice it read earlier.</a></div>
+<% } %>
     <div class="work">
       <!-- queue -->
       <div class="queue">
@@ -368,6 +373,14 @@ function fmtDate(iso) {
   var input = document.getElementById('upload-input');
   var label = document.getElementById('upload-label');
   var topbar = btn.parentNode;
+  var AI_PAUSED = <%= (typeof aiPaused !== 'undefined' && aiPaused) ? 'true' : 'false' %>;
+  var SAMPLE_URL = <%- JSON.stringify((typeof sampleUrl !== 'undefined' && sampleUrl) || '') %>;
+  function pausedHtml(url) {
+    var u = (url && url.indexOf('/ap-review') === 0) ? url : SAMPLE_URL;
+    return '<div style="margin-bottom:12px">Live invoice reading is paused in this demo. '
+      + (u ? '<a href="' + escHtml(u) + '" style="color:var(--mint)">Here\u2019s an invoice it read earlier.</a>' : '')
+      + '</div><div style="display:flex;gap:8px"><button class="btn" data-dismiss style="font-size:12px;padding:6px 12px">Dismiss</button></div>';
+  }
   var panelEl = null;
 
   function clearPanel() { if (panelEl) { panelEl.remove(); panelEl = null; } }
@@ -392,7 +405,11 @@ function fmtDate(iso) {
   }
 
   var origin = window.location.origin;
-  btn.addEventListener('click', function () { clearPanel(); input.click(); });
+  btn.addEventListener('click', function () {
+    clearPanel();
+    if (AI_PAUSED) { showPanel(pausedHtml()); return; }   // say so before anyone picks a file
+    input.click();
+  });
 
   function escHtml(t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
 
@@ -412,7 +429,7 @@ function fmtDate(iso) {
         .then(function (r) {
           var ct = r.headers.get('content-type') || '';
           if (!r.ok) {
-            if (ct.indexOf('json') !== -1) return r.json().then(function (d) { throw new Error(d.error || 'Server error'); });
+            if (ct.indexOf('json') !== -1) return r.json().then(function (d) { var e = new Error(d.error || 'Server error'); if (d.paused) e.paused = d; throw e; });
             throw new Error('Server error (' + r.status + ')');
           }
           return r.json();
@@ -435,6 +452,7 @@ function fmtDate(iso) {
         })
         .catch(function (err) {
           reset();
+          if (err.paused) { showPanel(pausedHtml(err.paused.sample_url)); return; }
           showPanel('<div style="color:var(--clay);font-weight:500;margin-bottom:6px">Upload failed</div>'
             + '<div style="color:var(--text-dim);margin-bottom:12px">' + (err.message || 'Connection failed.').replace(/</g,'&lt;') + '</div>'
             + '<div style="display:flex;gap:8px"><button class="btn" data-retry style="font-size:12px;padding:6px 12px">Retry</button>'
@@ -446,6 +464,7 @@ function fmtDate(iso) {
         .then(function (r) { return r.json(); })
         .then(function (data) {
           reset();
+          if (data.paused) { showPanel(pausedHtml(data.sample_url)); return; }
           if (!data.results) { showPanel('<div style="color:var(--clay)">Batch failed: ' + escHtml(data.error || 'unknown') + '</div>'); return; }
           var lines = data.results.map(function (r) {
             var icon = r.ok ? (r.duplicate_of ? '<span style="color:var(--clay)">dup</span>' : '<span style="color:var(--mint)">ok</span>') : '<span style="color:var(--clay)">err</span>';
